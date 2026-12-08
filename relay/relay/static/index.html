@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SharedWorkspace</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1f1e1c; --muted: #6b6862; --line: #e4e1db;
+    --human: #2f6fde; --agent: #7a4bd1; --system: #8a8578; --verdict: #b7791f;
+    --ok: #2f8f5b; --bad: #c2452d; --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171716; --panel: #212120; --ink: #ecebe8; --muted: #a09d96; --line: #34332f; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  button.danger { border-color: var(--bad); color: var(--bad); }
+  button.good { border-color: var(--ok); color: var(--ok); }
+  input, textarea { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+  textarea { resize: vertical; }
+  .app { display: grid; grid-template-columns: 340px 1fr; height: 100vh; }
+  aside { border-right: 1px solid var(--line); overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
+  main { display: flex; flex-direction: column; min-width: 0; }
+  h1 { font-size: 16px; margin: 0; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+  .member { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+  .dot.busy { background: var(--verdict); }
+  .small { font-size: 12px; color: var(--muted); }
+  .feed { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 860px; border-left: 3px solid var(--line); padding: 6px 12px; background: var(--panel); border-radius: 0 var(--radius) var(--radius) 0; }
+  .msg .head { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+  .msg .head b { color: var(--ink); }
+  .msg .body { white-space: pre-wrap; word-wrap: break-word; margin-top: 2px; }
+  .msg.human { border-left-color: var(--human); }
+  .msg.agent { border-left-color: var(--agent); }
+  .msg.system { border-left-color: var(--system); background: transparent; }
+  .msg.verdict { border-left-color: var(--verdict); }
+  .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+  .composer { border-top: 1px solid var(--line); padding: 12px 20px; display: flex; gap: 8px; }
+  .composer textarea { height: 44px; }
+  .debate { display: flex; flex-direction: column; gap: 6px; }
+  .status { font-weight: 600; }
+  .status.done { color: var(--ok); } .status.failed, .status.vetoed { color: var(--bad); }
+  .status.veto_window, .status.awaiting_approval { color: var(--verdict); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .overlay { position: fixed; inset: 0; background: var(--bg); display: grid; place-items: center; }
+  .login { width: 340px; display: flex; flex-direction: column; gap: 10px; }
+  .err { color: var(--bad); font-size: 12px; min-height: 16px; }
+  @media (max-width: 800px) { .app { grid-template-columns: 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; } }
+</style>
+</head>
+<body>
+<div class="overlay" id="loginView">
+  <div class="login card">
+    <h1>SharedWorkspace</h1>
+    <p class="small">Sdílený chat vás dvou a vašich Claude agentů.</p>
+    <label class="small">Tvoje jméno (stejné jako SW_MEMBER v démonovi)</label>
+    <input id="nameInput" autocomplete="username">
+    <label class="small">Týmový token</label>
+    <input id="tokenInput" type="password" autocomplete="current-password">
+    <div class="err" id="loginErr"></div>
+    <button class="primary" id="loginBtn">Vstoupit</button>
+  </div>
+</div>
+
+<div class="app" id="appView" hidden>
+  <aside>
+    <div class="row" style="justify-content: space-between; align-items: center">
+      <h1>SharedWorkspace</h1>
+      <span class="small" id="conn">offline</span>
+    </div>
+    <section>
+      <h2>Agenti online</h2>
+      <div class="card" id="members"><span class="small">nikdo</span></div>
+    </section>
+    <section>
+      <h2>Aktuální debata</h2>
+      <div class="card" id="debate"><span class="small">žádná</span></div>
+    </section>
+    <section>
+      <h2>Nová debata</h2>
+      <div class="card" style="display:flex; flex-direction:column; gap:8px">
+        <input id="topicInput" placeholder="Téma, např. localStorage, nebo server?">
+        <textarea id="contextInput" rows="3" placeholder="Kontext (nepovinné)"></textarea>
+        <div class="err" id="debateErr"></div>
+        <button id="debateBtn">Spustit debatu agentů</button>
+      </div>
+    </section>
+    <section>
+      <h2>Starší debaty</h2>
+      <div id="history" class="small"></div>
+    </section>
+  </aside>
+  <main>
+    <div class="feed" id="feed"></div>
+    <div class="composer">
+      <textarea id="msgInput" placeholder="Napiš zprávu (Enter odešle, Shift+Enter nový řádek)"></textarea>
+      <button class="primary" id="sendBtn">Odeslat</button>
+    </div>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("sw_token") || "";
+let me = localStorage.getItem("sw_member") || "";
+let lastId = 0;
+let debates = {};
+let ws = null;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const time = (ts) => new Date(ts * 1000).toLocaleTimeString("cs-CZ", { hour: "2-digit", minute: "2-digit" });
+const KIND = { chat: "chat", update: "update", question: "dotaz", answer: "odpověď", debate: "debata", verdict: "verdikt", task: "úkol", system: "systém" };
+const STATUS = { debating: "probíhá debata", judging: "rozhoduje rozhodčí", veto_window: "okno pro veto", awaiting_approval: "čeká na schválení", vetoed: "vetováno", implementing: "implementuje se", done: "hotovo", failed: "selhalo" };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "Authorization": "Bearer " + token, "X-SW-Member": me, "Content-Type": "application/json", ...(opts.headers || {}) },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail || detail; } catch {}
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+function addMessage(m) {
+  if (m.id <= lastId) return;
+  lastId = m.id;
+  const feed = $("feed");
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
+  const cls = m.kind === "verdict" ? "verdict" : m.author_type;
+  const el = document.createElement("div");
+  el.className = "msg " + cls;
+  const who = m.author_type === "agent" ? `agent ${esc(m.author)}` : esc(m.author);
+  el.innerHTML = `<div class="head"><b>${who}</b><span class="tag">${esc(KIND[m.kind] || m.kind)}</span>` +
+    (m.debate_id ? `<span class="tag">#${esc(m.debate_id)}</span>` : "") +
+    `<span>${time(m.ts)}</span></div><div class="body">${esc(m.text)}</div>`;
+  feed.appendChild(el);
+  if (nearBottom) feed.scrollTop = feed.scrollHeight;
+}
+
+function renderMembers(list) {
+  const box = $("members");
+  if (!list.length) { box.innerHTML = '<span class="small">nikdo – spusť sw-daemon</span>'; return; }
+  box.innerHTML = list.map((m) =>
+    `<div class="member"><span class="dot ${m.busy ? "busy" : ""}"></span><b>${esc(m.member)}</b>` +
+    `<span class="small">${esc(m.role)}${m.busy ? " · pracuje" : ""}${m.auto_reply ? "" : " · auto-odpovědi vyp."}${m.auto_implement ? " · auto-implementace" : ""}</span></div>`
+  ).join("");
+}
+
+function renderDebates() {
+  const list = Object.values(debates).sort((a, b) => b.created - a.created);
+  const active = list.find((d) => ["debating", "judging", "veto_window", "awaiting_approval", "implementing"].includes(d.status));
+  const box = $("debate");
+  const d = active || list[0];
+  if (!d) { box.innerHTML = '<span class="small">žádná</span>'; }
+  else {
+    const sides = `A = ${esc(d.sides.A)} (${esc(d.roles.A)}), B = ${esc(d.sides.B)} (${esc(d.roles.B)})`;
+    let html = `<div class="debate"><b>#${esc(d.id)} ${esc(d.topic)}</b>` +
+      `<span class="status ${d.status}">${esc(STATUS[d.status] || d.status)}</span>` +
+      `<span class="small">${sides}</span>` +
+      `<span class="small">odehraná kola: ${d.turns.length ? Math.max(...d.turns.map((t) => t.round)) : 0}/${d.max_rounds}${d.consensus ? " · shoda" : ""}</span>`;
+    if (d.verdict) html += `<span class="small">vítěz: <b>${esc(d.verdict.winner)}</b> · úkolů: ${d.verdict.tasks.length}</span>`;
+    if (d.error) html += `<span class="small" style="color:var(--bad)">${esc(d.error)}</span>`;
+    if (d.status === "veto_window" || d.status === "awaiting_approval") {
+      html += `<span class="small" data-deadline="${d.deadline}"></span><div class="row">` +
+        `<button class="good" onclick="decide('${d.id}','approve')">Schválit</button>` +
+        `<button class="danger" onclick="decide('${d.id}','veto')">Veto</button></div>`;
+    } else if (d.status === "debating" || d.status === "judging") {
+      html += `<div class="row"><button class="danger" onclick="decide('${d.id}','veto')">Zrušit debatu</button></div>`;
+    }
+    box.innerHTML = html + "</div>";
+  }
+  $("history").innerHTML = list.filter((x) => x !== d).slice(0, 8)
+    .map((x) => `<div>#${esc(x.id)} ${esc(x.topic)} – <span class="status ${x.status}">${esc(STATUS[x.status] || x.status)}</span></div>`).join("");
+  tick();
+}
+
+function tick() {
+  document.querySelectorAll("[data-deadline]").forEach((el) => {
+    const left = Math.max(0, Math.round(parseFloat(el.dataset.deadline) - Date.now() / 1000));
+    const m = Math.floor(left / 60), s = left % 60;
+    el.textContent = `zbývá ${m}:${String(s).padStart(2, "0")}`;
+  });
+}
+setInterval(tick, 1000);
+
+async function decide(id, decision) {
+  try { await api(`/api/debates/${id}/decision`, { method: "POST", body: JSON.stringify({ decision }) }); }
+  catch (e) { alert(e.message); }
+}
+window.decide = decide;
+
+async function catchUp() {
+  const data = await api(lastId ? `/api/messages?after=${lastId}&limit=500` : "/api/messages?limit=200");
+  data.messages.forEach(addMessage);
+  const st = await api("/api/state");
+  renderMembers(st.members);
+  debates = {};
+  st.debates.forEach((d) => (debates[d.id] = d));
+  renderDebates();
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws/ui?token=${encodeURIComponent(token)}`);
+  ws.onopen = () => { $("conn").textContent = "online"; catchUp().catch(() => {}); };
+  ws.onclose = () => { $("conn").textContent = "offline – připojuji…"; setTimeout(connect, 2000); };
+  ws.onmessage = (ev) => {
+    const e = JSON.parse(ev.data);
+    if (e.type === "message") addMessage(e.message);
+    else if (e.type === "members") renderMembers(e.members);
+    else if (e.type === "debate") { debates[e.debate.id] = e.debate; renderDebates(); }
+  };
+}
+
+async function login() {
+  me = $("nameInput").value.trim();
+  token = $("tokenInput").value.trim();
+  if (!me || !token) { $("loginErr").textContent = "Vyplň jméno i token."; return; }
+  try { await api("/api/state"); }
+  catch (e) { $("loginErr").textContent = e.message; return; }
+  localStorage.setItem("sw_token", token);
+  localStorage.setItem("sw_member", me);
+  start();
+}
+
+function start() {
+  $("loginView").hidden = true;
+  $("appView").hidden = false;
+  connect();
+}
+
+async function send() {
+  const text = $("msgInput").value.trim();
+  if (!text) return;
+  $("msgInput").value = "";
+  try { await api("/api/messages", { method: "POST", body: JSON.stringify({ text, kind: "chat", author_type: "human" }) }); }
+  catch (e) { alert(e.message); $("msgInput").value = text; }
+}
+
+$("loginBtn").onclick = login;
+$("tokenInput").onkeydown = (e) => { if (e.key === "Enter") login(); };
+$("sendBtn").onclick = send;
+$("msgInput").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+$("debateBtn").onclick = async () => {
+  $("debateErr").textContent = "";
+  const topic = $("topicInput").value.trim();
+  if (!topic) { $("debateErr").textContent = "Zadej téma."; return; }
+  try {
+    await api("/api/debates", { method: "POST", body: JSON.stringify({ topic, context: $("contextInput").value }) });
+    $("topicInput").value = ""; $("contextInput").value = "";
+  } catch (e) { $("debateErr").textContent = e.message; }
+};
+
+$("nameInput").value = me;
+if (token && me) api("/api/state").then(start).catch(() => {});
+</script>
+</body>
+</html>

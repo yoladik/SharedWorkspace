@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sharedworkspace-client"
+version = "0.1.0"
+description = "Klient SharedWorkspace: spolupráce dvou lidí a jejich Claude Code agentů"
+requires-python = ">=3.10"
+dependencies = [
+  "websockets>=13",
+  "mcp>=2",
+]
+
+[project.scripts]
+sw-init = "swclient.cli:main"
+sw-daemon = "swclient.daemon:main"
+sw-mcp = "swclient.mcp_server:main"
+sw-hook = "swclient.hook:main"
+
+[tool.setuptools]
+packages = ["swclient"]

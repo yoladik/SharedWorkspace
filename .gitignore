@@ -1,0 +1,14 @@
+# lokální konfigurace SharedWorkspace (token!) a stav
+.sharedworkspace/
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# databáze relay serveru při lokálním spuštění
+*.db
