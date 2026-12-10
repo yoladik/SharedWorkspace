@@ -105,10 +105,25 @@ class DebateManager:
             return d
         if d["status"] not in ("veto_window", "awaiting_approval"):
             raise DebateError(f"Debata je ve stavu „{d['status']}“, teď nejde rozhodnout.")
-        d["decision"], d["decided_by"] = decision, who
+        if decision == "veto":
+            d["decision"], d["decided_by"] = "veto", who
+        else:
+            approvals = d.setdefault("approvals", [])
+            if who not in approvals:
+                approvals.append(who)
+            if len(approvals) >= d.get("approvals_required", 1):
+                d["decision"], d["decided_by"] = "approve", ", ".join(approvals)
+            else:
+                waiting = [m for m in self.relay.member_names if m not in approvals]
+                await self.relay.post(
+                    "debate", "system", "system",
+                    f"{who} schválil plán #{d['id']}. Ještě musí schválit: {', '.join(waiting)}.",
+                    debate_id=d["id"],
+                )
         self.relay.store.save_debate(d)
+        await self._publish(d)
         ev = self._decisions.get(debate_id)
-        if ev:
+        if ev and d.get("decision"):
             ev.set()
         return d
 
@@ -154,27 +169,22 @@ class DebateManager:
 
     async def _rounds(self, d: dict[str, Any]) -> None:
         for round_no in range(1, d["max_rounds"] + 1):
-            if round_no == 1:
-                # první kolo: oba navrhují nezávisle a paralelně
-                results = await asyncio.gather(self._turn(d, "A", 1), self._turn(d, "B", 1))
-                if self._cancelled(d):
-                    return
-                for t in results:
-                    await self._add_turn(d, t)
-            else:
-                for label in ("A", "B"):
-                    t = await self._turn(d, label, round_no)
-                    if self._cancelled(d):
-                        return
-                    await self._add_turn(d, t)
-                this_round = [t for t in d["turns"] if t["round"] == round_no]
-                if all(t["agree"] for t in this_round):
-                    d["consensus"] = True
-                    self.relay.store.save_debate(d)
-                    await self.relay.post(
-                        "debate", "system", "system", f"Strany se v kole {round_no} shodly.", debate_id=d["id"]
-                    )
-                    break
+            # obě strany v každém kole píšou souběžně: reagují na předchozí kolo,
+            # ne jedna na druhou, a nevidí předem, jestli protistrana souhlasí
+            results = await asyncio.gather(self._turn(d, "A", round_no), self._turn(d, "B", round_no))
+            if self._cancelled(d):
+                return
+            for t in results:
+                await self._add_turn(d, t)
+            if round_no >= 2 and all(t["agree"] for t in results):
+                d["consensus"] = True
+                self.relay.store.save_debate(d)
+                await self.relay.post(
+                    "debate", "system", "system",
+                    f"Strany se v kole {round_no} shodly. Rozhodčí to přesto nezávisle posoudí.",
+                    debate_id=d["id"],
+                )
+                break
 
     async def _add_turn(self, d: dict[str, Any], turn: dict[str, Any]) -> None:
         d["turns"].append(turn)
@@ -189,33 +199,66 @@ class DebateManager:
             debate_id=d["id"],
         )
 
+    async def _judge_once(self, debate: dict[str, Any], roles: dict[str, str]) -> tuple[dict[str, Any], str]:
+        if judge_mod.api_judge_available():
+            return await judge_mod.judge_via_api(debate, roles), f"Claude API ({judge_mod.JUDGE_MODEL})"
+        # bez API klíče: čistá instance claude -p u jednoho z démonů (není plně nezávislá)
+        judge_member = next(iter(self.relay.hub.daemons), None)
+        if judge_member is None:
+            raise DebateError("Pro rozhodčího není k dispozici API klíč ani žádný online agent.")
+        text = await self.relay.hub.run_job(
+            judge_member,
+            "judge",
+            {"prompt": judge_mod.judge_prompt_for_agent(debate, roles)},
+            timeout=self.relay.settings.turn_timeout,
+        )
+        return judge_mod.parse_verdict_text(text), f"claude -p u {judge_member} (NENÍ nezávislý)"
+
     async def _judge(self, d: dict[str, Any]) -> None:
         d["status"] = "judging"
         self.relay.store.save_debate(d)
         await self._publish(d)
-        if judge_mod.api_judge_available():
-            verdict = await judge_mod.judge_via_api(d, d["roles"])
-            d["judge"] = f"Claude API ({judge_mod.JUDGE_MODEL})"
-        else:
-            # bez API klíče: čistá instance claude -p u jednoho z démonů
-            judge_member = next(iter(self.relay.hub.daemons), None)
-            if judge_member is None:
-                raise DebateError("Pro rozhodčího není k dispozici API klíč ani žádný online agent.")
-            text = await self.relay.hub.run_job(
-                judge_member,
-                "judge",
-                {"prompt": judge_mod.judge_prompt_for_agent(d, d["roles"])},
-                timeout=self.relay.settings.turn_timeout,
-            )
-            verdict = judge_mod.parse_verdict_text(text)
-            d["judge"] = f"čistá instance claude -p u {judge_member}"
+        # rozhodčí hodnotí dvakrát: podruhé s prohozenými štítky A↔B (obrana proti zaujatosti pořadím)
+        swapped, swapped_roles = judge_mod.swap_sides(d)
+        (first, judge_name), (second_raw, _) = await asyncio.gather(
+            self._judge_once(d, d["roles"]), self._judge_once(swapped, swapped_roles)
+        )
+        second = judge_mod.unswap_verdict(second_raw)
+        verdict = first
+        reasons = judge_mod.risk_reasons(verdict)
+        if first["winner"] != second["winner"]:
+            verdict["uncertain"] = True
+            reasons.insert(0, f"rozhodčí není jistý (po prohození stran vybral {second['winner']} místo {first['winner']})")
+        if first["needs_approval"] or second["needs_approval"]:
+            reasons.append("rozhodčí označil změnu za riskantní")
+        verdict["needs_approval"] = bool(reasons)
+        verdict["approval_reasons"] = reasons
         d["verdict"] = verdict
+        d["judge"] = judge_name
+        # změna kontraktu = musí schválit oba lidé
+        d["approvals_required"] = len(self.relay.member_names) if judge_mod.touches_contract(verdict) else 1
+        d["approvals"] = []
         self.relay.store.save_debate(d)
-        lines = [f"VERDIKT debaty #{d['id']}: vítěz {verdict['winner']}", "", verdict["reasoning"], "", "Plán:"]
+        lines = [
+            f"VERDIKT debaty #{d['id']}: vítěz {verdict['winner']}"
+            + (" (NEJISTÉ)" if verdict.get("uncertain") else ""),
+            f"Rozhodčí: {judge_name}",
+            "",
+            verdict["reasoning"],
+            "",
+            "Plán:",
+        ]
         for t in verdict["tasks"]:
             lines.append(f"- [{d['sides'][t['side']]}] {t['title']}: {t['description']}")
         if not verdict["tasks"]:
             lines.append("- (žádné úkoly)")
+        loser = {"A": "B", "B": "A"}.get(verdict["winner"])
+        if loser:
+            last = [t for t in d["turns"] if t["label"] == loser]
+            if last:
+                lines += ["", f"Poslední argument poražené strany {loser} ({d['sides'][loser]}):", last[-1]["text"][:800]]
+        if reasons:
+            lines += ["", "Vyžaduje ruční schválení, protože: " + "; ".join(reasons)]
         await self.relay.post("verdict", "rozhodčí", "system", "\n".join(lines), debate_id=d["id"])
 
     async def _wait_for_decision(self, d: dict[str, Any]) -> bool:
@@ -226,7 +269,11 @@ class DebateManager:
         if needs_approval:
             d["status"] = "awaiting_approval"
             d["deadline"] = time.time() + s.approval_timeout
-            msg = "Změna je zásadní – čeká na ruční schválení ve webovém chatu."
+            need = d.get("approvals_required", 1)
+            msg = (
+                "Plán čeká na ruční schválení ve webovém chatu"
+                + (" – musí ho schválit OBA (mění kontrakt)." if need > 1 else ".")
+            )
         else:
             d["status"] = "veto_window"
             d["deadline"] = time.time() + s.veto_seconds

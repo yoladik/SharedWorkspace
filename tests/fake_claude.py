@@ -10,11 +10,13 @@ prompt = sys.stdin.read()
 member = os.environ.get("SW_MEMBER", "?")
 
 if "nezávislý rozhodčí" in prompt and "JSON" in prompt:
+    contract = "kontrakt" in prompt.split("TÉMA:", 1)[-1].splitlines()[0].lower()
+    extra = " a uprav CONTRACT.md" if contract else ""
     print(json.dumps({
-        "winner": "kombinace",
         "reasoning": "Obě strany mají pravdu v něčem.",
+        "winner": "kombinace",
         "tasks": [
-            {"side": "A", "title": "Úkol A", "description": "Udělej část A"},
+            {"side": "A", "title": "Úkol A", "description": "Udělej část A" + extra},
             {"side": "B", "title": "Úkol B", "description": "Udělej část B"},
         ],
         "needs_approval": False,

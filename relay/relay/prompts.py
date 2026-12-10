@@ -47,7 +47,8 @@ def debate_turn_prompt(
         )
     else:
         task = (
-            f"Reaguj na argumenty strany {opponent}: kde má pravdu, kde ne a proč. "
+            f"Reaguj na argumenty strany {opponent} z předchozího kola: kde má pravdu, kde ne a proč. "
+            "Protistrana teď píše souběžně s tebou, její aktuální tah neuvidíš. "
             "Můžeš svůj návrh upravit nebo spojit s jejím."
         )
     return f"""Účastníš se technické debaty o sdíleném projektu jako STRANA {label}.
@@ -64,7 +65,10 @@ DOSAVADNÍ PRŮBĚH:
 Pravidla:
 - Nejdřív si prohlédni relevantní kód (Read/Grep/Glob) a CONTRACT.md, argumentuj konkrétně (soubory, funkce, dopady).
 - Maximálně ~250 slov. Nic v repozitáři neupravuj.
-- Drž svůj názor, dokud tě protistrana věcně nepřesvědčí. Pokud tě přesvědčí, otevřeně to přiznej – nejde o vítězství, ale o nejlepší řešení.
+- Hájíš potřeby své části projektu („{role}“): co musí platit, aby tvoje část fungovala a šla rozumně udržovat.
+- Drž svůj názor, dokud tě protistrana věcně nepřesvědčí. Zdvořilost ani sebejistota protistrany nejsou důvod ustoupit.
+- Pokud tě přesvědčila, napiš KONKRÉTNĚ který argument nebo důkaz (soubor, funkce, test) a proč. Bez toho souhlas neplatí.
+- Pokud to jde, podlož tvrzení odkazem na konkrétní soubor nebo navrhni test, který spor rozhodne.
 - Úplně poslední řádek odpovědi musí být přesně „{AGREE_YES}“ (souhlasíš s protistranou / máte společné řešení) nebo „{AGREE_NO}“."""
 
 
@@ -79,7 +83,10 @@ JUDGE_SYSTEM = """Jsi nezávislý rozhodčí technických debat ve dvoučlenném
 Strany jsou anonymizované jako A a B. Neznáš jejich autory a nesmíš se snažit je odhadnout.
 Hodnoť podle: správnosti, jednoduchosti, souladu s existujícím kódem a CONTRACT.md,
 dopadu na uživatele a rizika (konflikty, rozbití rozhraní). Délka ani sebejistota argumentu nejsou kritérium.
-Můžeš zvolit A, B, nebo „kombinace“, pokud je nejlepší spojit části obou návrhů.
+Tvrzení podložené odkazem na konkrétní soubor, funkci nebo test má větší váhu než obecná úvaha.
+Můžeš zvolit A, B, nebo „kombinace“. Kombinaci vol jen tehdy, když je to soudržné řešení,
+ne kompromis „napůl“ – a v zdůvodnění napiš, proč do sebe části zapadají.
+Nejdřív napiš zdůvodnění (reasoning), teprve pak rozhodni.
 Pak napiš konkrétní plán: krátké, samostatně proveditelné úkoly, každý přiřazený straně A nebo B
 (úkoly patří té straně, jejíž zaměření odpovídá – viz zaměření stran). needs_approval nastav na true,
 pokud rozhodnutí mění veřejné rozhraní mezi částmi, strukturu dat, mazání souborů nebo je jinak riskantní."""
@@ -89,7 +96,6 @@ def judge_user_prompt(debate: dict[str, Any], side_roles: dict[str, str]) -> str
     return f"""TÉMA: {debate['topic']}
 KONTEXT: {debate.get('context') or '(žádný)'}
 ZAMĚŘENÍ STRAN: A = „{side_roles['A']}“, B = „{side_roles['B']}“
-{"Strany se během debaty shodly." if debate.get('consensus') else "Strany se neshodly."}
 
 PŘEPIS DEBATY:
 {_transcript(debate['turns'])}"""
@@ -97,16 +103,17 @@ PŘEPIS DEBATY:
 
 JUDGE_JSON_INSTRUCTIONS = """
 Odpověz POUZE jedním JSON objektem (bez dalšího textu, bez markdownu) v tomto tvaru:
-{"winner": "A" | "B" | "kombinace",
- "reasoning": "zdůvodnění, max ~200 slov",
+{"reasoning": "zdůvodnění, max ~200 slov",
+ "winner": "A" | "B" | "kombinace",
  "tasks": [{"side": "A" | "B", "title": "krátký název", "description": "co přesně udělat"}],
  "needs_approval": true | false}"""
 
 VERDICT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "winner": {"type": "string", "enum": ["A", "B", "kombinace"]},
+        # pořadí je záměrné: model nejdřív zdůvodní, pak rozhodne
         "reasoning": {"type": "string"},
+        "winner": {"type": "string", "enum": ["A", "B", "kombinace"]},
         "tasks": {
             "type": "array",
             "items": {
@@ -122,7 +129,7 @@ VERDICT_SCHEMA: dict[str, Any] = {
         },
         "needs_approval": {"type": "boolean"},
     },
-    "required": ["winner", "reasoning", "tasks", "needs_approval"],
+    "required": ["reasoning", "winner", "tasks", "needs_approval"],
     "additionalProperties": False,
 }
 
@@ -136,7 +143,9 @@ Tvůj úkol (zaměření „{role}“): {task['title']}
 {task['description']}
 
 Pravidla:
-- Drž se CONTRACT.md a pracuj ve své části projektu. Pokud úkol vyžaduje změnu rozhraní, uprav i CONTRACT.md.
-- Udělej co nejmenší změnu, která úkol splní. Pokud existují testy, spusť je.
+- Drž se CONTRACT.md a pracuj jen ve své části projektu (jiné soubory ti stejně nepůjde upravit).
+- CONTRACT.md ani cizí část NEMĚŇ. Pokud úkol vyžaduje změnu rozhraní, nic nevymýšlej a v shrnutí napiš,
+  jakou změnu kontraktu navrhuješ – lidé ji musí schválit zvlášť.
+- Udělej co nejmenší změnu, která úkol splní. Pokud existují testy, spusť je (pytest) a přidej test na novou funkci.
 - Necommituj, o git se stará automatická synchronizace.
 - Na konci napiš stručné shrnutí (2–5 vět), co jsi změnil a v jakých souborech."""

@@ -11,6 +11,7 @@ import sys
 import urllib.parse
 from typing import Any
 
+from .api import RelayClient, RelayError
 from .config import Config, load_config
 from .runner import ClaudeRunError, run_claude
 from .sync import GitSync
@@ -57,30 +58,34 @@ class Daemon:
             if kind == "ask" and not self.cfg.auto_reply:
                 raise ClaudeRunError("automatické odpovědi jsou vypnuté")
             async with self.claude_slots:
-                return await run_claude(self.cfg, prompt, self.cfg.ask_tools, timeout=540)
+                return await run_claude(self.cfg, prompt, kind, timeout=540)
         if kind == "implement":
             if not self.cfg.auto_implement:
                 raise ClaudeRunError("automatická implementace je vypnutá")
             async with self.implement_lock, self.claude_slots:
                 if self.sync is None:
-                    return await run_claude(self.cfg, prompt, self.cfg.implement_tools, timeout=1700)
+                    return await run_claude(self.cfg, prompt, "implement", timeout=1700)
                 # během implementace auto-sync necommituje rozpracované změny
                 async with self.sync.lock:
                     await self.sync._pull()
-                    summary = await run_claude(self.cfg, prompt, self.cfg.implement_tools, timeout=1700)
+                    summary = await run_claude(self.cfg, prompt, "implement", timeout=1700)
                 await self.sync.commit_and_push(
                     f"[sw] {self.cfg.member}: úkol #{job.get('task_id')} {job.get('title', '')}".strip()
                 )
+                if self.sync._gate_failing:
+                    # úkol je hotový až se zelenými testy, ne podle sebehodnocení agenta
+                    raise ClaudeRunError(
+                        f"implementace neprošla testy, změny jsou na větvi {self.sync.wip_branch}. "
+                        f"Shrnutí agenta: {summary[:1500]}"
+                    )
                 return summary
         raise ClaudeRunError(f"neznámý typ úlohy: {kind}")
 
     # --- spojení ----------------------------------------------------------
     def url(self) -> str:
+        # token jde v hlavičce Authorization (ne v URL, která se loguje); jméno a roli určí server
         q = urllib.parse.urlencode(
             {
-                "token": self.cfg.token,
-                "member": self.cfg.member,
-                "role": self.cfg.role,
                 "auto_reply": str(self.cfg.auto_reply).lower(),
                 "auto_implement": str(self.cfg.auto_implement).lower(),
             }
@@ -103,7 +108,13 @@ class Daemon:
         delay = 1.0
         while True:
             try:
-                async with connect(self.url(), ping_interval=20, max_size=None, open_timeout=15) as ws:
+                async with connect(
+                    self.url(),
+                    additional_headers={"Authorization": f"Bearer {self.cfg.token}"},
+                    ping_interval=20,
+                    max_size=None,
+                    open_timeout=15,
+                ) as ws:
                     print(f"[sw] připojeno k {self.cfg.http_url} jako {self.cfg.member} ({self.cfg.role})", flush=True)
                     delay = 1.0
                     sender = asyncio.create_task(self._sender(ws))
@@ -154,9 +165,16 @@ def main(argv: list[str] | None = None) -> None:
         cfg.auto_implement = True
     if args.no_auto_reply:
         cfg.auto_reply = False
-    missing = cfg.missing()
-    if missing:
-        sys.exit(f"Chybí konfigurace: {', '.join(missing)}. Spusť nejdřív `sw-init` v kořeni projektu.")
+    if not cfg.relay_url or not cfg.token:
+        sys.exit("Chybí konfigurace (URL serveru nebo token). Spusť nejdřív `sw-init` v kořeni projektu.")
+    try:
+        # identitu určuje server podle tokenu
+        me = RelayClient(cfg).state()["me"]
+        cfg.member, cfg.role = me["name"], me["role"]
+    except RelayError as e:
+        if cfg.missing():
+            sys.exit(f"Server neodpovídá ({e}) a lokální konfigurace je neúplná. Spusť `sw-init`.")
+        print(f"[sw] server zatím neodpovídá ({e}), pokračuji s uloženou identitou {cfg.member}", file=sys.stderr)
     try:
         asyncio.run(Daemon(cfg).run())
     except KeyboardInterrupt:

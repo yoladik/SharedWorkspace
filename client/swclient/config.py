@@ -15,6 +15,9 @@ from pathlib import Path
 
 LOCAL_DIR = ".sharedworkspace"
 
+# výchozí vlastnictví složek podle role
+AREAS = {"ui": "app/ui", "core": "app/core"}
+
 
 def find_repo_root(start: Path | None = None) -> Path:
     start = start or Path.cwd()
@@ -41,8 +44,15 @@ class Config:
     sync_settle: float = 4.0
     branch: str = ""
     claude_cmd: str = "claude"
-    ask_tools: str = "Read,Grep,Glob"
-    implement_tools: str = "Read,Grep,Glob,Edit,Write,Bash(python:*),Bash(python3:*),Bash(pytest:*),Bash(pip:*)"
+    # model pro automatické běhy (odpovědi, debaty, implementace) – šetří limit předplatného
+    headless_model: str = "sonnet"
+    # vlastní složky (oddělené čárkou); prázdné = odvodí se z role (ui → app/ui, core → app/core)
+    owned_paths: str = ""
+    # testová brána: příkaz, který musí projít, než se změny dostanou na sdílenou větev;
+    # prázdné = automaticky `python -m pytest -x -q app`, pokud v app/ existují testy
+    gate_cmd: str = ""
+    # true = headless claude smí použít ANTHROPIC_API_KEY (platí se přes API, ne předplatné)
+    use_api_key: bool = False
 
     @property
     def local_dir(self) -> Path:
@@ -63,6 +73,18 @@ class Config:
 
     def missing(self) -> list[str]:
         return [n for n in ("relay_url", "token", "member", "role") if not getattr(self, n)]
+
+    @property
+    def owned(self) -> list[str]:
+        if self.owned_paths.strip():
+            return [p.strip().strip("/") for p in self.owned_paths.split(",") if p.strip()]
+        return [AREAS.get(self.role, "app")]
+
+    @property
+    def peer_paths(self) -> list[str]:
+        """Složky, které patří kolegovi (podle známých rolí)."""
+        mine = set(self.owned)
+        return [p for p in AREAS.values() if p not in mine and not any(p.startswith(m + "/") for m in mine)]
 
     def save(self) -> Path:
         self.local_dir.mkdir(parents=True, exist_ok=True)

@@ -27,7 +27,6 @@ class RelayClient:
             method=method,
             headers={
                 "Authorization": f"Bearer {self.cfg.token}",
-                "X-SW-Member": self.cfg.member,
                 "Content-Type": "application/json",
             },
         )

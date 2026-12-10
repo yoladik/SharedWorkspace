@@ -116,3 +116,43 @@ def validate_verdict(v: Any) -> dict[str, Any]:
         "tasks": clean_tasks,
         "needs_approval": bool(v.get("needs_approval")),
     }
+
+
+# --- obrana proti zaujatosti rozhodčího a deterministická pravidla ---------------
+_SWAP = {"A": "B", "B": "A"}
+
+
+def swap_sides(debate: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Kopie debaty s prohozenými štítky A↔B (pro druhé, kontrolní hodnocení)."""
+    swapped = dict(debate)
+    swapped["turns"] = [{**t, "label": _SWAP[t["label"]]} for t in debate["turns"]]
+    # v rámci kola nech pořadí A, B, aby se prohodila i pozice v přepisu
+    swapped["turns"].sort(key=lambda t: (t["round"], t["label"]))
+    roles = {"A": debate["roles"]["B"], "B": debate["roles"]["A"]}
+    return swapped, roles
+
+
+def unswap_verdict(v: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **v,
+        "winner": _SWAP.get(v["winner"], v["winner"]),
+        "tasks": [{**t, "side": _SWAP[t["side"]]} for t in v["tasks"]],
+    }
+
+
+_RISK_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
+    ("mění kontrakt (CONTRACT.md / rozhraní mezi částmi)", ("contract", "kontrakt", "rozhraní", "signatur", "app/main.py")),
+    ("maže kód nebo soubory", ("smaž", "smazat", "odstraň", "odstranit", "delete", "remove ")),
+    ("přidává nebo mění závislosti", ("závislost", "dependency", "requirements", "pyproject", "pip install")),
+    ("sahá na konfiguraci agentů", (".claude", ".mcp.json", "claude.md", "hook")),
+]
+
+
+def risk_reasons(verdict: dict[str, Any]) -> list[str]:
+    """Deterministická pravidla, kdy plán musí ručně schválit člověk (nezávisle na rozhodčím)."""
+    text = " ".join(f"{t['title']} {t['description']}" for t in verdict["tasks"]).lower()
+    return [label for label, needles in _RISK_PATTERNS if any(n in text for n in needles)]
+
+
+def touches_contract(verdict: dict[str, Any]) -> bool:
+    return any(r.startswith("mění kontrakt") for r in risk_reasons(verdict))

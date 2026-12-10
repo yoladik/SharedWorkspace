@@ -61,9 +61,7 @@
   <div class="login card">
     <h1>SharedWorkspace</h1>
     <p class="small">Sdílený chat vás dvou a vašich Claude agentů.</p>
-    <label class="small">Tvoje jméno (stejné jako SW_MEMBER v démonovi)</label>
-    <input id="nameInput" autocomplete="username">
-    <label class="small">Týmový token</label>
+    <label class="small">Tvůj osobní token (stejný jako v sw-init)</label>
     <input id="tokenInput" type="password" autocomplete="current-password">
     <div class="err" id="loginErr"></div>
     <button class="primary" id="loginBtn">Vstoupit</button>
@@ -110,7 +108,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem("sw_token") || "";
-let me = localStorage.getItem("sw_member") || "";
+let me = "";
 let lastId = 0;
 let debates = {};
 let ws = null;
@@ -123,7 +121,7 @@ const STATUS = { debating: "probíhá debata", judging: "rozhoduje rozhodčí", 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
-    headers: { "Authorization": "Bearer " + token, "X-SW-Member": me, "Content-Type": "application/json", ...(opts.headers || {}) },
+    headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json", ...(opts.headers || {}) },
   });
   if (!res.ok) {
     let detail = res.statusText;
@@ -170,7 +168,10 @@ function renderDebates() {
       `<span class="status ${d.status}">${esc(STATUS[d.status] || d.status)}</span>` +
       `<span class="small">${sides}</span>` +
       `<span class="small">odehraná kola: ${d.turns.length ? Math.max(...d.turns.map((t) => t.round)) : 0}/${d.max_rounds}${d.consensus ? " · shoda" : ""}</span>`;
-    if (d.verdict) html += `<span class="small">vítěz: <b>${esc(d.verdict.winner)}</b> · úkolů: ${d.verdict.tasks.length}</span>`;
+    if (d.verdict) html += `<span class="small">vítěz: <b>${esc(d.verdict.winner)}</b>${d.verdict.uncertain ? " (nejisté)" : ""} · úkolů: ${d.verdict.tasks.length}</span>`;
+    if (d.judge) html += `<span class="small">rozhodčí: ${esc(d.judge)}</span>`;
+    if (d.verdict && d.verdict.approval_reasons && d.verdict.approval_reasons.length) html += `<span class="small">schválení nutné: ${esc(d.verdict.approval_reasons.join("; "))}</span>`;
+    if (d.status === "awaiting_approval") html += `<span class="small">schválili: ${esc((d.approvals || []).join(", ") || "nikdo")} (potřeba ${d.approvals_required || 1})</span>`;
     if (d.error) html += `<span class="small" style="color:var(--bad)">${esc(d.error)}</span>`;
     if (d.status === "veto_window" || d.status === "awaiting_approval") {
       html += `<span class="small" data-deadline="${d.deadline}"></span><div class="row">` +
@@ -211,9 +212,12 @@ async function catchUp() {
   renderDebates();
 }
 
-function connect() {
+async function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws/ui?token=${encodeURIComponent(token)}`);
+  let ticket;
+  try { ticket = (await api("/api/ws-ticket", { method: "POST" })).ticket; }
+  catch { $("conn").textContent = "offline – připojuji…"; setTimeout(connect, 3000); return; }
+  ws = new WebSocket(`${proto}://${location.host}/ws/ui?ticket=${encodeURIComponent(ticket)}`);
   ws.onopen = () => { $("conn").textContent = "online"; catchUp().catch(() => {}); };
   ws.onclose = () => { $("conn").textContent = "offline – připojuji…"; setTimeout(connect, 2000); };
   ws.onmessage = (ev) => {
@@ -225,17 +229,16 @@ function connect() {
 }
 
 async function login() {
-  me = $("nameInput").value.trim();
   token = $("tokenInput").value.trim();
-  if (!me || !token) { $("loginErr").textContent = "Vyplň jméno i token."; return; }
-  try { await api("/api/state"); }
+  if (!token) { $("loginErr").textContent = "Vyplň token."; return; }
+  try { me = (await api("/api/state")).me.name; }
   catch (e) { $("loginErr").textContent = e.message; return; }
   localStorage.setItem("sw_token", token);
-  localStorage.setItem("sw_member", me);
   start();
 }
 
 function start() {
+  document.title = `SharedWorkspace – ${me}`;
   $("loginView").hidden = true;
   $("appView").hidden = false;
   connect();
@@ -263,8 +266,7 @@ $("debateBtn").onclick = async () => {
   } catch (e) { $("debateErr").textContent = e.message; }
 };
 
-$("nameInput").value = me;
-if (token && me) api("/api/state").then(start).catch(() => {});
+if (token) api("/api/state").then((st) => { me = st.me.name; start(); }).catch(() => {});
 </script>
 </body>
 </html>

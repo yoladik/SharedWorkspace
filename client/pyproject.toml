@@ -17,6 +17,7 @@ sw-init = "swclient.cli:main"
 sw-daemon = "swclient.daemon:main"
 sw-mcp = "swclient.mcp_server:main"
 sw-hook = "swclient.hook:main"
+sw-approve = "swclient.cli:approve_main"
 
 [tool.setuptools]
 packages = ["swclient"]
